@@ -32,7 +32,7 @@ WORKDIR /workspace
 
 # 5. Installation des dépendances Python
 RUN pip3 install --upgrade pip
-RUN pip3 install --no-cache-dir vllm vllm-gguf-plugin mini-swe-agent
+RUN pip3 install --no-cache-dir vllm==0.30.0 vllm-gguf-plugin mini-swe-agent
 
 # PATCH
 COPY patches/vllm-gguf-plugin /tmp/vllm-gguf-plugin

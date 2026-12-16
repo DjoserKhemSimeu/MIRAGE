@@ -71,7 +71,12 @@ for ((i = 0; i < NUM_GPUS; i++)); do
     echo "Demarrage GPU $i | Modele : $MODEL"
   fi
 
-  # Lancement avec le format repo_id:quant_type natif
+  # Enregistrement clair de la session avec horodatage dans le log
+  echo -e "\n==========================================================" >> "$LOG_FILE"
+  echo -e "=== SESSION VLLM : $(date '+%Y-%m-%d %H:%M:%S') | Port : $PORT | GPU : $i ===" >> "$LOG_FILE"
+  echo -e "==========================================================" >> "$LOG_FILE"
+
+  # Lancement avec le format repo_id:quant_type natif (mode append >>)
   nohup vllm serve "$MODEL" \
     $TOKENIZER_ARG \
     $REASONING_PARSER_ARG \
@@ -85,7 +90,7 @@ for ((i = 0; i < NUM_GPUS; i++)); do
     --enforce-eager \
     --max-num-seqs 128 \
     --enable-chunked-prefill \
-    > "$LOG_FILE" 2>&1 &
+    >> "$LOG_FILE" 2>&1 &
     
   PIDS[$i]=$!
   PORTS[$i]=$PORT
@@ -99,7 +104,7 @@ done
 # ==========================================
 echo -e "En attente de l'initialisation de tous les serveurs..."
 
-tail -f "${LOG_FILES[@]}" &
+tail -n 0 -f "${LOG_FILES[@]}" &
 TAIL_PID=$!
 
 ALL_READY=false

@@ -22,16 +22,52 @@
   "Inference_Engine":"vllm",
   "gpus": {
     "0": {
-      "nom": "RTX 3080",
-      "die_area": 628,
-      "tdp": 55,
-      "density": 45100000,
-      "tech_node": "8",
-      "type_memoire": "HBM2e",
-      "taille_memoire": 16,
+      "nom": "H200 NVL",
+      "die_area": 814,
+      "tdp": 600,
+      "density": 98300000,
+      "tech_node": "5",
+      "type_memoire": "HBM3e",
+      "taille_memoire": 141,
       "foundry": "TSMC",
-      "date_sortie": "2022",
-      "fu": "Gamming"
+      "date_sortie": "2024",
+      "fu": "Large-scale"
+    },
+    "1": {
+      "nom": "H200 NVL",
+      "die_area": 814,
+      "tdp": 600,
+      "density": 98300000,
+      "tech_node": "5",
+      "type_memoire": "HBM3e",
+      "taille_memoire": 141,
+      "foundry": "TSMC",
+      "date_sortie": "2024",
+      "fu": "Large-scale"
+    },
+    "2": {
+      "nom": "H200 NVL",
+      "die_area": 814,
+      "tdp": 600,
+      "density": 98300000,
+      "tech_node": "5",
+      "type_memoire": "HBM3e",
+      "taille_memoire": 141,
+      "foundry": "TSMC",
+      "date_sortie": "2024",
+      "fu": "Large-scale"
+    },
+    "3": {
+      "nom": "H200 NVL",
+      "die_area": 814,
+      "tdp": 600,
+      "density": 98300000,
+      "tech_node": "5",
+      "type_memoire": "HBM3e",
+      "taille_memoire": 141,
+      "foundry": "TSMC",
+      "date_sortie": "2024",
+      "fu": "Large-scale"
     }
   }
 }

@@ -6,6 +6,8 @@ import toml
 import argparse
 import subprocess
 import sys
+import shutil
+from pathlib import Path
 
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -69,8 +71,50 @@ def save_intermediate_raw_latencies(current_results):
 
 
 
+def get_agent_model_tag(model_name: str) -> str:
+    """Extrait le tag de modèle utilisé pour les répertoires agent_env."""
+    clean = model_name.split("::")[0] if "::" in model_name else model_name
+    return clean.replace('/', '_').replace(':', '-')
+
+def has_valid_patches(preds_path: Path) -> bool:
+    """Vérifie qu'au moins un patch réel et non vide a été produit par l'agent."""
+    try:
+        with open(preds_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return any(bool(item.get("model_patch", "").strip()) for item in data)
+        elif isinstance(data, dict):
+            return any(
+                isinstance(item, dict) and bool(item.get("model_patch", "").strip())
+                for item in data.values()
+            )
+    except Exception:
+        return False
+    return False
+
+def is_iteration_complete(model_name: str, n_users: int, iteration: int) -> bool:
+    """Vérifie si une itération est complète : tous les n_users doivent posséder un preds.json valide avec de vrais patchs."""
+    tag = get_agent_model_tag(model_name)
+    agent_dir = Path("agent_env")
+    for u in range(n_users):
+        preds_file = agent_dir / f"agent_env_user_{tag}_{n_users}_{u}_{iteration}" / "preds.json"
+        if not preds_file.exists() or preds_file.stat().st_size == 0 or not has_valid_patches(preds_file):
+            return False
+    return True
+
+def cleanup_failed_iteration_env(model_name: str, n_users: int, iteration: int):
+    """Supprime les dossiers d'environnement SWE-bench incomplets ou sans patch pour cette itération."""
+    tag = get_agent_model_tag(model_name)
+    agent_dir = Path("agent_env")
+    for u in range(n_users):
+        user_dir = agent_dir / f"agent_env_user_{tag}_{n_users}_{u}_{iteration}"
+        if user_dir.exists():
+            preds_path = user_dir / "preds.json"
+            if not preds_path.exists() or preds_path.stat().st_size == 0 or not has_valid_patches(preds_path):
+                shutil.rmtree(user_dir, ignore_errors=True)
+
 def load_checkpoint():
-    """Charge le dernier état d'avancement et restaure les dictionnaires de résultats."""
+    """Charge le dernier état d'avancement et audite la validité de chaque itération."""
     if os.path.exists(CHECKPOINT_FILE):
         try:
             with open(CHECKPOINT_FILE, "r") as f:
@@ -82,14 +126,21 @@ def load_checkpoint():
                 u_int = int(u_str)
                 restored_results[u_int] = {}
                 for it_str, times in iters.items():
-                    restored_results[u_int][int(it_str)] = times
+                    it_int = int(it_str)
+                    if is_iteration_complete(MODEL, u_int, it_int):
+                        restored_results[u_int][it_int] = times
+                    else:
+                        log_message(f"[Checkpoint Audit] Itération {it_int} ({u_int} users) incomplète (preds.json manquants). Écartée du checkpoint pour relance.")
+                        cleanup_failed_iteration_env(MODEL, u_int, it_int)
                     
             restored_delta_t = {}
             for u_str, iters in data.get("delta_t", {}).items():
                 u_int = int(u_str)
                 restored_delta_t[u_int] = {}
                 for it_str, dt in iters.items():
-                    restored_delta_t[u_int][int(it_str)] = dt
+                    it_int = int(it_str)
+                    if it_int in restored_results.get(u_int, {}):
+                        restored_delta_t[u_int][it_int] = dt
 
             return data.get("last_nb_users", -1), data.get("last_iteration", -1), restored_results, restored_delta_t
         except Exception as e:
@@ -105,7 +156,7 @@ def save_checkpoint(nb_users, iteration, results, delta_t_data):
             "last_iteration": iteration,
             "results": results,
             "delta_t": delta_t_data
-        }, f)
+        }, f, indent=2)
     log_message(f"[Checkpoint] Sauvegarde réussie : Modèle={MODEL}, Users={nb_users}, Iteration={iteration}")
 def warmup_gpu(gpu_id, model):
     print(f"Préchauffage du modèle {ENGINE} sur le GPU {gpu_id}...")
@@ -240,22 +291,27 @@ async def benchmark(config_path, users_list):
     print("--- Préchauffage de tous les GPU terminé ---")
 
     for n_users in users_list:
-        # Si on a déjà entièrement terminé ce palier d'utilisateurs, on le passe
-        if n_users < last_u:
-            log_message(f"=== Palier {n_users} utilisateurs déjà complété. Passage au suivant. ===")
-            continue
-
-        # On restaure les données de l'itération en cours si elle a crashé au milieu
         save_times = results.get(n_users, {})
         save_delta_t = delta_t_data.get(n_users, {})
 
+        # Palier entièrement validé si les N itérations possèdent chacune tous leurs fichiers preds.json
+        all_tier_iters_done = all(
+            (i in save_times or str(i) in save_times) and is_iteration_complete(MODEL, n_users, i)
+            for i in range(N)
+        )
+        if all_tier_iters_done:
+            log_message(f"=== Palier {n_users} utilisateurs déjà validé à 100% ({N}/{N} itérations avec preds.json). Passage au suivant. ===")
+            continue
+
         for i in range(N):
-            # Si on est sur le palier qui a planté, on passe les itérations déjà faites
-            if n_users == last_u and i <= last_i:
-                log_message(f"Skipping {n_users} utilisateurs, itération {i} (déjà réalisée).")
+            # Si cette itération est déjà validée dans le checkpoint ET possède tous ses preds.json, on la passe
+            if (i in save_times or str(i) in save_times) and is_iteration_complete(MODEL, n_users, i):
+                log_message(f"Skipping {n_users} utilisateurs, itération {i} (déjà validée avec succès : {n_users}/{n_users} preds.json).")
                 continue
 
             log_message(f"\n=== Benchmark avec {n_users} utilisateurs for iteration {i} ===")
+            # Nettoyer les résidus ou dossiers incomplets d'une tentative précédente
+            cleanup_failed_iteration_env(MODEL, n_users, i)
             run_back_bash_script("measure/scripts/script_start_tx.sh", str(n_users), SAFE_MODEL, str(i))
 
             tasks = []
@@ -268,17 +324,22 @@ async def benchmark(config_path, users_list):
 
             run_front_bash_script("measure/scripts/script_stop_tx.sh")
             
-            # Enregistrement local de l'itération
-            save_times[i] = all_times
-            save_delta_t[i] = [dt for user in delta_t_collector for dt in delta_t_collector[user]]
+            # Validation de l'intégrité de l'itération avant enregistrement
+            if is_iteration_complete(MODEL, n_users, i):
+                # Enregistrement local de l'itération
+                save_times[i] = all_times
+                save_delta_t[i] = [dt for user in delta_t_collector for dt in delta_t_collector[user]]
 
-            # Mise à jour globale
-            results[n_users] = save_times
-            delta_t_data[n_users] = save_delta_t
+                # Mise à jour globale
+                results[n_users] = save_times
+                delta_t_data[n_users] = save_delta_t
 
-            # --- CHECKPOINTING ET SAUVEGARDE A CHAQUE ITERATION ---
-            save_checkpoint(n_users, i, results, delta_t_data)
-            save_intermediate_raw_latencies(results)
+                # --- CHECKPOINTING ET SAUVEGARDE A CHAQUE ITERATION ---
+                save_checkpoint(n_users, i, results, delta_t_data)
+                save_intermediate_raw_latencies(results)
+                log_message(f"✅ Itération {i} ({n_users} utilisateurs) validée avec succès ({n_users}/{n_users} preds.json).")
+            else:
+                log_message(f"⚠️ AVERTISSEMENT : L'itération {i} ({n_users} utilisateurs) n'a pas produit tous les preds.json attendus. Elle ne sera pas enregistrée dans le checkpoint.")
 
         log_message(f"Completed {n_users} users")
         await asyncio.sleep(5)
