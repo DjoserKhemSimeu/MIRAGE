@@ -1,265 +1,223 @@
-# Sim LLM Benchmark
+# MIRAGE
 
-**Sim LLM Benchmark** is a tool designed to evaluate the **environmental impact of Agentic-AI workflows** across different computing infrastructures.
+**A Methodology and Framework for Measuring the Impacts and Resources of Agentic GPU Execution in software development**
 
-It supports:
+Djoser Simeu, Danilo Carastan-Santos, Laurent Lefevre, Denis Trystram
 
-- **High-performance systems** (e.g., NVIDIA GH200, A100)
-- **Edge platforms** (e.g., Jetson AGX Orin)
+MIRAGE estimates the environmental impacts of agentic AI workflows running on GPU infrastructures. It runs concurrent [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) instances on SWE-bench issues against self-hosted LLMs, measures GPU power, and combines it with manufacturing impacts extrapolated from existing Life-Cycle Assessment (LCA) data.
 
-The benchmark enables simulation and analysis of:
+Three indicators are reported:
 
-- Inference performance
-- Energy consumption
-- Carbon footprint (GWP)
-- Abiotic resource depletion (ADPe)
-- Water consumption
+| Key | Indicator | Unit |
+|---|---|---|
+| `GWP` | Climate change | kg CO2 eq |
+| `ADPe` | Resource use, minerals and metals | kg Sb eq |
+| `WU` | Water use | m³ |
 
-under various concurrency levels and hardware configurations.
+The scope is limited to the **GPUs used for LLM inference**. CPUs, storage, network, user terminals and tool-execution environments are not included. This is a targeted estimation framework, not a full LCA.
 
----
+## Method
 
-# Overview
-
-Sim LLM Benchmark relies on a fully containerized pipeline to ensure reproducibility and portability.
-
-## 1. Environment Initialization
-
-The `run.sh` script:
-
-- Initializes the SSH agent
-- Verifies that an SSH key is loaded
-- Securely forwards Git credentials into the container
-
----
-
-## 2. Container Build
-
-A Docker image is automatically built from the provided `Dockerfile`, based on:
+For an agentic workflow *i* of duration *t_i*:
 
 ```text
-nvidia/cuda:12.8.0-devel-ubuntu24.04
+I = a_GPU(t_i) × F_GPU  +  C_i,GPU × EGM_g × PUE
+    └─ manufacturing ─┘    └──────── usage ────────┘
 ```
 
----
+- `a_GPU(t_i) = t_i / lifetime(GPU)`, with a 3-year lifetime.
+- `F_GPU` is the manufacturing impact of the GPU.
+- `C_i,GPU` is the measured GPU energy (kWh).
+- `EGM_g` is the impact intensity of the electricity mix (French mix in our study).
+- `PUE` is the Power Usage Effectiveness (1.5 in our study).
 
-If there is a compatibility issue with the GPU under test, change the Dockerfile base image to:
+The nodes used in our study are not water-cooled, so no WUE term is applied.
 
-```text
-nvidia/cuda:12.4.1-devel-ubuntu22.04
+### Manufacturing transposition model
+
+For a GPU without LCA data, `F_GPU = F_heatsink + F_chip + α`. Each term is a weighted combination of baseline GPUs, weighted according to the normalized Manhattan distance between specifications.
+
+| Component | Specifications used |
+|---|---|
+| Heatsink | TDP, die area |
+| Main chip (core and memory) | die area, transistor density, memory size |
+| α (PCB, casing, PoP, …) | TDP, die area, transistor density, memory size |
+
+Baseline data come from [More than Carbon](https://arxiv.org/abs/2509.00093) (Falk et al.) and the ADEME GPU LCA study (Lees-Perasso et al., 2026).
+
+## Pipeline
+
+1. **Manufacturing impact estimation** for each GPU in the configuration.
+2. **Inference engine initialization**: one server per GPU, on ports `53100`, `53101`, …
+3. **Agentic simulation**: concurrent users are distributed round-robin across GPUs, each solving the configured issues. GPU power is sampled with `nvidia-smi` (`tegrastats` on Jetson).
+4. **Evaluation**: the SWE-bench harness (`SWE-bench/SWE-bench_Lite`) checks the patches, then impacts, latencies and success rates are computed.
+
+vLLM is the engine used in the paper. Ollama is also supported.
+
+## Prerequisites
+
+- Linux with at least one NVIDIA GPU
+- Docker and the NVIDIA Container Toolkit
+- Git
+- Internet access to download the images, models and dataset
+
+## Quick start
+
+The `vllm-gguf-plugin` submodule is needed to build the image, so clone recursively:
+
+```bash
+git clone --recurse-submodules https://github.com/DjoserKhemSimeu/Sim_LLM_benchmark.git
+cd Sim_LLM_benchmark
+chmod +x run.sh
+./run.sh
 ```
 
-## 3. Automated Execution
-
-Once the image is built, the container automatically runs:
+`run.sh` builds the Docker image and starts the container, which runs:
 
 ```bash
 python3 main.py --config test.json
 ```
 
----
+`main.py` also accepts `--skip-bench` (evaluate existing runs) and `--skip-eval` (run inference only).
 
-## 4. Environmental Impact Assessment
+Completed iterations are checkpointed, so an interrupted campaign resumes where it stopped.
 
-### Manufacturing Impact
+> The container mounts the host Docker socket (required by the SWE-bench harness) and uses host networking.
 
-Estimated using:
+## Configuration (`test.json`)
 
-- GPU die area
-- Technology node
-- Foundry information
-- Thermal Design Power (TDP)
+| Field | Description |
+|---|---|
+| `infra_name`, `description` | Traceability of the experiment |
+| `PUE` | Power Usage Effectiveness |
+| `SWEbench_issues` | SWE-bench instance IDs to solve |
+| `Nb_users` | Concurrency levels |
+| `Iteration` | Repetitions per concurrency level |
+| `Models` | Models to serve. For GGUF with vLLM: `repo:quant::tokenizer_repo` |
+| `Inference_Engine` | `vllm` or `ollama` (default: `ollama`) |
+| `Enable_Thinking` | Optional, default `false` |
+| `gpus` | Object indexed by GPU ID (`"0"`, `"1"`, …) |
 
-Data source:
+Each GPU entry requires:
 
-More-than-Carbon dataset
-https://github.com/sophia-falk/more-than-carbon
+| Field | Description |
+|---|---|
+| `nom` | GPU name |
+| `die_area` | Die area (mm²) |
+| `tdp` | Thermal Design Power (W) |
+| `density` | Transistor density (transistors/mm²) |
+| `taille_memoire` | Memory size (GB) |
+| `type_memoire` | Memory type |
+| `tech_node` | Technology node, as a string |
+| `foundry` | Manufacturer |
+| `date_sortie` | Release year |
+| `fu` | Deployment category label |
 
----
-
-### Operational Impact
-
-Measured during live inference via Ollama:
-
-- Energy consumption
-- Carbon emissions
-- Water usage
-
-Calculation sources:
-
-French electricity mix (RTE eco2mix)
-https://www.rte-france.com/donnees-publications/eco2mix-donnees-temps-reel/production-electricite-par-filiere
-
-ADEME Base Empreinte database
-https://base-empreinte.ademe.fr/donnees/jeu-donnees/05585055-9742-4fff-81ff-ad2e30e1b791/0/true/null
-
-Scientific publication on water consumption in energy production
-https://www.sciencedirect.com/science/article/pii/S1364032119305994
-
----
-
-## 5. Data Persistence
-
-Docker volumes ensure that all results are synchronized to the host machine:
-
-- save_data/ → CSV reports (raw and processed data)
-- images/ → Generated environmental footprint visualizations
-- /tmp/ollama_host_storage → Cached Ollama models
-
----
-
-# Prerequisites
-
-- NVIDIA Container Toolkit installed and configured
-- At least one accessible NVIDIA GPU (--gpus all)
-- An active SSH key loaded in your agent:
-
-```bash
-ssh-add ~/.ssh/id_rsa
-```
-
----
-
-# Quick Start
-
-## 1. Clone the Repository
-
-```bash
-git clone https://github.com/DjoserKhemSimeu/Sim_LLM_benchmark.git
-cd Sim_LLM_benchmark
-```
-
-## 2. Run the Benchmark
-
-```bash
-chmod +x run.sh
-./run.sh
-```
-
-If no SSH key is detected, the script will prompt you to add one.
-
----
-
-# test.json Configuration
-
-The `test.json` file defines the infrastructure, workload, and environmental modeling parameters used during the benchmark.
-
-## Global Parameters
-
-- **PUE** (float)
-  Power Usage Effectiveness of the infrastructure.
-  Scales IT energy to account for cooling and facility overhead.
-  Example: `1.5`
-
-- **Models** (list of strings)
-  LLM models evaluated via Ollama.
-  Example: `["gemma3:12b", "llama3:8b"]`
-
-- **MANUFACTURE_DATA** (string)
-  Manufacturing impact dataset key (e.g., `"more-than-carbon"`).
-  Used to estimate embodied carbon and material depletion of hardware.
-
-- **GitHub_SSH** (string)
-  SSH URL of the repository accessed during the benchmark.
-  Example: `"git@github.com:user/repo.git"`
-
----
-
-## GPU Configuration
-
-- **gpus** (list of objects)
-  Defines hardware characteristics for operational and manufacturing impact modeling.
-
-Fields per GPU:
-
-- `name` → GPU model name (reporting only)
-- `die_area` → Silicon die area (used for embodied impact estimation)
-- `tech_node` → Manufacturing node (e.g., 7, 5)
-- `tdp` → Thermal Design Power in watts (power envelope reference)
-- `foundry` → Semiconductor manufacturer (e.g., TSMC, Samsung)
-- `taille_memoire` → VRAM capacity
-
-
----
-## Example Minimal Configuration
+Minimal single-GPU example:
 
 ```json
 {
+  "infra_name": "my_node",
+  "description": "Single A100 PCIe 80 GB",
   "PUE": 1.5,
-  "Models": ["gemma3:12b"],
-  "MANUFACTURE_DATA": "more-than-carbon",
-  "GitHub_SSH": "git@github.com:user/repository.git",
-  "gpus": [
-    {
-      "name": "NVIDIA A100",
+  "SWEbench_issues": ["django__django-11099"],
+  "Nb_users": [1, 20],
+  "Iteration": 10,
+  "Models": ["unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL::Qwen/Qwen3.8-27B"],
+  "Inference_Engine": "vllm",
+  "gpus": {
+    "0": {
+      "nom": "A100 PCIe 80GB",
       "die_area": 826,
-      "tech_node": 7,
-      "tdp": 400,
-      "foundry": "TSMC",
+      "tdp": 300,
+      "density": 65600000,
+      "tech_node": "7",
+      "type_memoire": "HBM2e",
       "taille_memoire": 80,
-      "quantity": 1
+      "foundry": "TSMC",
+      "date_sortie": "2021",
+      "fu": "Large-scale"
     }
-  ]
+  }
 }
 ```
 
-# Maintenance
+## Reproducing the case study
 
-## Docker Cleanup
+**Workload:** Qwen 3.8 27B (8-bit, `UD-Q8_K_XL`), 64K-token context, mini-SWE-agent, PUE 1.5.
 
-```bash
-docker system prune -a
-docker image prune -a
-```
+**Nodes (Grid'5000):**
 
----
+| Node | GPUs | Memory per GPU | TDP per GPU | Die area | Density |
+|---|---|---|---|---|---|
+| Chicoree | 4 × H200 NVL | 141 GB | 600 W | 814 mm² | 98.3 M/mm² |
+| Ecotaxe | 3 × A100 PCIe | 80 GB | 300 W | 826 mm² | 65.6 M/mm² |
+| Sirius | 8 × A100 SXM4 | 40 GB | 400 W | 826 mm² | 65.6 M/mm² |
 
-## Changing Docker Storage Location
+The provided `test.json` describes the Chicoree node. Adapt the `gpus` object for the others.
 
-If your default Docker partition is too small, modify:
+**Concurrency:** 1, 20, 40, 60, 80 and 100 users, with 10 iterations each. On Sirius, only 1, 20 and 40 users have 10 iterations, and 60 users has a single one.
+
+**Issues (one per repository):**
 
 ```text
-/etc/docker/daemon.json
+astropy__astropy-7746        pydata__xarray-4248
+django__django-11099         pylint-dev__pylint-6506
+matplotlib__matplotlib-23314 pytest-dev__pytest-5227
+mwaskom__seaborn-3407        scikit-learn__scikit-learn-10508
+pallets__flask-4045          sphinx-doc__sphinx-7738
+psf__requests-1963           sympy__sympy-13177
 ```
 
-Example:
+## Outputs
 
-```json
-{
-  "data-root": "/tmp/docker-root"
-}
+| Path | Content |
+|---|---|
+| `save_data/` | GPU power traces |
+| `agent_env/` | Agent patches and SWE-bench reports |
+| `data/manufacturing_impact_summary_mtc.csv` | Manufacturing impacts per GPU |
+| `measure/data/` | Impacts, latencies, success rates, checkpoints |
+| `images/` | Figures |
+| `vllm-server-logs/` | vLLM server logs |
+| `hf_cache/` | Cached models and datasets |
+
+## Additional analyses
+
+The paper also defines a Quality of User Satisfaction score:
+
+```text
+QoUS-t = 10 × R_success × R_response_time
+R_response_time = 1                        if x ≤ t
+                = 1 / (1 + log10(x / t))   if x > t
 ```
 
-Then restart Docker:
+Here `x` is the response time and `t = 1800 s`.
 
-```bash
-sudo systemctl restart docker
-```
+The paper's Pareto, uncertainty (Pedigree matrix) and allocation sensitivity (`a_GPU = t / Age(GPU)`) analyses are post-processing steps. They are not part of the automated pipeline.
 
----
+## Data sources
 
-# Data Sources & References
+- [More than Carbon](https://arxiv.org/abs/2509.00093) and the ADEME GPU LCA study: GPU manufacturing
+- [ADEME Base Empreinte](https://base-empreinte.ademe.fr/): electricity impacts
+- [RTE éCO2mix](https://www.rte-france.com/donnees-publications/eco2mix-donnees-temps-reel/production-electricite-par-filiere): French electricity mix
+- [Jin et al., 2019](https://doi.org/10.1016/j.rser.2019.109391): water use of electricity technologies
 
-Electricity mix data (RTE eco2mix)
-https://www.rte-france.com/donnees-publications/eco2mix-donnees-temps-reel/production-electricite-par-filiere
+## Limitations
 
-More-than-Carbon dataset
-https://github.com/sophia-falk/more-than-carbon
+- Only GPUs are accounted for.
+- Manufacturing factors carry high uncertainty, especially for GPUs absent from the baseline data (e.g. H200).
+- Electricity and PUE data are not recent (2015 and 2019).
 
-Electricity production impacts (ADEME – Base Empreinte)
-https://base-empreinte.ademe.fr/donnees/jeu-donnees/05585055-9742-4fff-81ff-ad2e30e1b791/0/true/null
+## License
 
-Water consumption linked to energy production
-https://www.sciencedirect.com/science/article/pii/S1364032119305994
+MIT, see [`LICENSE`](LICENSE).
 
----
+## Citation
 
-# License
+If you use MIRAGE in academic work, please cite:
 
-MIT License
+> D. Simeu, D. Carastan-Santos, L. Lefevre, D. Trystram. *MIRAGE: A Methodology and Framework for Measuring the Impacts and Resources of Agentic GPU Execution in software development.*
 
----
+## Acknowledgements
 
-# Citation
-
-If you use this benchmark in academic work, please cite the repository or associated publication (if available).
+This research was funded, in whole or in part, by ANR, Grant ANR-25-CE25-2651-02.
